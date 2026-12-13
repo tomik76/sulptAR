@@ -39,7 +39,7 @@ fun SculptOverlayHud(
             Text(
                 text = uiState.trackingStatus,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                style = MaterialTheme.colorScheme.bodyMedium,
+                style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurface
             )
         }

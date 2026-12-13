@@ -51,7 +51,7 @@ fun CameraPermissionGate(
             ) {
                 Text(
                     text = stringResource(id = R.string.camera_permission_rationale),
-                    style = MaterialTheme.colorScheme.bodyLarge,
+                    style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onBackground
                 )
                 Spacer(modifier = Modifier.height(16.dp))

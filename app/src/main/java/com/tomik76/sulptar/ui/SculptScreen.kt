@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.google.android.filament.LightManager
 import io.github.sceneview.ar.ARSceneView
 import io.github.sceneview.ar.node.AnchorNode
 import io.github.sceneview.node.LightNode
@@ -14,6 +15,7 @@ fun SculptRoute(
     viewModel: SculptViewModel = viewModel()
 ) {
     val uiState by viewModel.uiState.collectAsState()
+    var activeAnchor by remember { mutableStateOf<com.google.ar.core.Anchor?>(null) }
 
     CameraPermissionGate {
         Box(modifier = Modifier.fillMaxSize()) {
@@ -24,13 +26,17 @@ fun SculptRoute(
                 },
                 onSessionUpdated = { session, frame ->
                     // TODO(sulptAR): Acquire camera image from frame, feed to MediaPipe hand landmarker, update UI / hand pose.
+                },
+                onTap = { hitResult, _ ->
+                    activeAnchor = hitResult.createAnchor()
+                    viewModel.placeClay()
                 }
             ) {
                 // SceneView 4.x node hierarchy inside ARSceneView lambda
-                LightNode()
+                LightNode(type = LightManager.Type.DIRECTIONAL, intensity = 100_000f)
 
-                if (uiState.isClayPlaced) {
-                    AnchorNode(engine = engine) {
+                activeAnchor?.let { activeAnchor ->
+                    AnchorNode(anchor = activeAnchor) {
                         // TODO(sulptAR): Mount MeshNode using viewModel.meshHolder buffers.
                     }
                 }
@@ -43,7 +49,10 @@ fun SculptRoute(
                 onStrengthChanged = { viewModel.setBrushStrength(it) },
                 onUndo = { viewModel.undo() },
                 onRedo = { viewModel.redo() },
-                onReset = { viewModel.resetClay() },
+                onReset = {
+                    activeAnchor = null
+                    viewModel.resetClay()
+                },
                 onExport = {
                     val obj = viewModel.exportObj()
                     // TODO(sulptAR): Handle OBJ file export saving/sharing.
