@@ -126,7 +126,6 @@ fun SculptRoute(
                             materialInstance = clayMaterial,
                             apply = {
                                 position = Position(y = SculptViewModel.CLAY_RADIUS_METERS)
-                                destroyBuffersOnDispose = false
                                 isShadowCaster = true
                                 isShadowReceiver = true
                                 engine.renderableManager.let { rm ->
