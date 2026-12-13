@@ -1,0 +1,7 @@
+build/
+external/glm/doc/
+external/glm/test/
+external/ktx/
+external/tinygltf/
+external/vk_video/
+external/vulkan/

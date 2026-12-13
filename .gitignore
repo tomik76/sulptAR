@@ -1,0 +1,21 @@
+# Built application files
+*.apk
+*.apks
+*.aab
+
+# Gradle files
+.gradle/
+build/
+captures/
+.navigation/
+
+# Local configuration file (sdk dir, etc.)
+local.properties
+
+# IDE files
+.idea/
+.vscode/
+*.iml
+.DS_Store
+*.swp
+*.swo

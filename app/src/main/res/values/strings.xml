@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">sulptAR</string>
+    <string name="camera_permission_rationale">sulptAR requires camera access to track hands and render AR clay.</string>
+</resources>
