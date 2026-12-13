@@ -57,12 +57,13 @@ data class Hand3DPose(
 data class SculptUiState(
     val isClayPlaced: Boolean = false,
     val activeBrush: BrushConfig = BrushConfig(),
-    val trackingStatus: String = "Initializing AR...",
+    val trackingStatus: String = "Scanning surfaces...",
     val isHandDetected: Boolean = false,
     val isPinchActive: Boolean = false,
     val fps: Int = 0,
     val vertexCount: Int = 0,
     val triangleCount: Int = 0,
     val canUndo: Boolean = false,
-    val canRedo: Boolean = false
+    val canRedo: Boolean = false,
+    val meshRevision: Long = 0L
 )
