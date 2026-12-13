@@ -26,6 +26,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.abs
 import kotlin.math.sqrt
 
 class SculptViewModel : ViewModel() {
@@ -74,9 +75,11 @@ class SculptViewModel : ViewModel() {
         meshHolder.dispose(engine)
     }
 
-    fun onArFrame(frame: Frame, rotationDegrees: Int, anchorPose: Pose?) {
+    fun onArFrame(frame: Frame, anchorPose: Pose?) {
         val isTracking = frame.camera.trackingState == TrackingState.TRACKING
         updateTrackingState(isTracking)
+
+        val rotationDegrees = computeDisplayRotationFromFrame(frame)
 
         if (hasNewDetection.getAndSet(false)) {
             val detection = pendingDetection.get()
@@ -109,7 +112,7 @@ class SculptViewModel : ViewModel() {
                 rotationDegrees = detRotation
             )
 
-            val cursorPoint = pose.indexTipWorld?.let { WorldPoint(it[0], it[1], it[2]) }
+            var cursorPoint = pose.indexTipWorld?.let { WorldPoint(it[0], it[1], it[2]) }
             val handDetected = cursorPoint != null && landmarks != null
             val pinchActive = handDetected && pinchLatched
 
@@ -128,6 +131,34 @@ class SculptViewModel : ViewModel() {
 
                 val localTip = worldToClayLocal(cursorPoint.x, cursorPoint.y, cursorPoint.z, anchorPose)
                 meshEdited = brushEngine.applyBrush(localTip, currentState.activeBrush, dt)
+
+                // If 3D depth of fingertip is slightly off in Z while aimed directly at the clay,
+                // snap the sculpt point along the camera->fingertip ray onto the front clay surface.
+                if (!meshEdited && isTracking) {
+                    val camWorld = frame.camera.displayOrientedPose.transformPoint(floatArrayOf(0f, 0f, 0f))
+                    val originLocal = worldToClayLocal(camWorld[0], camWorld[1], camWorld[2], anchorPose)
+                    val rx = localTip[0] - originLocal[0]
+                    val ry = localTip[1] - originLocal[1]
+                    val rz = localTip[2] - originLocal[2]
+                    val rayLen = sqrt(rx * rx + ry * ry + rz * rz)
+                    if (rayLen > 1e-4f) {
+                        val dirNorm = floatArrayOf(rx / rayLen, ry / rayLen, rz / rayLen)
+                        val hitLocal = intersectRayWithClayMesh(originLocal, dirNorm)
+                        if (hitLocal != null) {
+                            val hx = hitLocal[0] - originLocal[0]
+                            val hy = hitLocal[1] - originLocal[1]
+                            val hz = hitLocal[2] - originLocal[2]
+                            val hitDist = sqrt(hx * hx + hy * hy + hz * hz)
+                            if (abs(hitDist - rayLen) <= HAND_RAY_SNAP_DEPTH_TOLERANCE_M) {
+                                meshEdited = brushEngine.applyBrush(hitLocal, currentState.activeBrush, dt)
+                                if (meshEdited) {
+                                    val snappedWorld = clayLocalToWorld(hitLocal, anchorPose)
+                                    cursorPoint = WorldPoint(snappedWorld[0], snappedWorld[1], snappedWorld[2])
+                                }
+                            }
+                        }
+                    }
+                }
             } else if (handStrokeWasActive) {
                 brushEngine.endStroke()
                 handStrokeWasActive = false
@@ -139,7 +170,7 @@ class SculptViewModel : ViewModel() {
                     !state.isClayPlaced -> state.trackingStatus
                     state.isTouchSculptMode -> "Touch Sculpt ON — drag directly on clay"
                     meshEdited -> "Sculpting (${state.activeBrush.mode.name})!"
-                    pinchActive -> "Pinch active — move fingertip onto clay"
+                    pinchActive -> "Pinch active — touch clay to sculpt"
                     handDetected -> "Hand detected — pinch on clay to sculpt"
                     else -> "Clay placed! Show hand or enable Touch mode"
                 }
@@ -197,31 +228,27 @@ class SculptViewModel : ViewModel() {
         if (!state.isClayPlaced || frame.camera.trackingState != TrackingState.TRACKING) return
 
         val viewCoords = floatArrayOf(normX.coerceIn(0f, 1f), normY.coerceIn(0f, 1f))
-        val imgNorm = FloatArray(2)
+        val ndcCoords = FloatArray(2)
         frame.transformCoordinates2d(
             Coordinates2d.VIEW_NORMALIZED,
             viewCoords,
-            Coordinates2d.IMAGE_NORMALIZED,
-            imgNorm
+            Coordinates2d.OPENGL_NORMALIZED_DEVICE_COORDINATES,
+            ndcCoords
         )
 
-        val intrinsics = frame.camera.imageIntrinsics
-        val dims = intrinsics.imageDimensions
-        val imgW = dims[0].toFloat().coerceAtLeast(1f)
-        val imgH = dims[1].toFloat().coerceAtLeast(1f)
-        val fx = intrinsics.focalLength[0].coerceAtLeast(1f)
-        val fy = intrinsics.focalLength[1].coerceAtLeast(1f)
-        val cx = intrinsics.principalPoint[0]
-        val cy = intrinsics.principalPoint[1]
+        val projMatrix = FloatArray(16)
+        frame.camera.getProjectionMatrix(projMatrix, 0, 0.05f, 10.0f)
+        val p0 = projMatrix[0].let { if (abs(it) > 1e-5f) it else 1f }
+        val p5 = projMatrix[5].let { if (abs(it) > 1e-5f) it else 1f }
+        val p8 = projMatrix[8]
+        val p9 = projMatrix[9]
 
-        val px = imgNorm[0] * imgW
-        val py = imgNorm[1] * imgH
-        val dirCamX = (px - cx) / fx
-        val dirCamY = -(py - cy) / fy
+        val dirCamX = (ndcCoords[0] + p8) / p0
+        val dirCamY = (ndcCoords[1] + p9) / p5
         val dirCamZ = -1f
         val dLen = sqrt(dirCamX * dirCamX + dirCamY * dirCamY + dirCamZ * dirCamZ).coerceAtLeast(1e-6f)
 
-        val camPose = frame.camera.pose
+        val camPose = frame.camera.displayOrientedPose
         val rayOriginWorld = camPose.transformPoint(floatArrayOf(0f, 0f, 0f))
         val rayTipWorld = camPose.transformPoint(
             floatArrayOf(dirCamX / dLen, dirCamY / dLen, dirCamZ / dLen)
@@ -245,12 +272,36 @@ class SculptViewModel : ViewModel() {
         }
     }
 
+    private fun computeDisplayRotationFromFrame(frame: Frame): Int {
+        val inPts = floatArrayOf(0.5f, 0.5f, 1.0f, 0.5f)
+        val outPts = FloatArray(4)
+        frame.transformCoordinates2d(
+            Coordinates2d.IMAGE_NORMALIZED,
+            inPts,
+            Coordinates2d.VIEW_NORMALIZED,
+            outPts
+        )
+        val dx = outPts[2] - outPts[0]
+        val dy = outPts[3] - outPts[1]
+        return if (abs(dx) >= abs(dy)) {
+            if (dx >= 0f) 0 else 180
+        } else {
+            if (dy > 0f) 90 else 270
+        }
+    }
+
     private fun worldToClayLocal(wx: Float, wy: Float, wz: Float, anchorPose: Pose): FloatArray {
         val anchorLocal = anchorPose.inverse().transformPoint(floatArrayOf(wx, wy, wz))
         return floatArrayOf(
             anchorLocal[0],
             anchorLocal[1] - CLAY_RADIUS_METERS,
             anchorLocal[2]
+        )
+    }
+
+    private fun clayLocalToWorld(localPt: FloatArray, anchorPose: Pose): FloatArray {
+        return anchorPose.transformPoint(
+            floatArrayOf(localPt[0], localPt[1] + CLAY_RADIUS_METERS, localPt[2])
         )
     }
 
@@ -273,12 +324,11 @@ class SculptViewModel : ViewModel() {
             val e1x = pos[b1] - v0x; val e1y = pos[b1 + 1] - v0y; val e1z = pos[b1 + 2] - v0z
             val e2x = pos[b2] - v0x; val e2y = pos[b2 + 1] - v0y; val e2z = pos[b2 + 2] - v0z
 
-            // Möller–Trumbore ray-triangle intersection
             val px = dy * e2z - dz * e2y
             val py = dz * e2x - dx * e2z
             val pz = dx * e2y - dy * e2x
             val det = e1x * px + e1y * py + e1z * pz
-            if (det < 1e-6f) continue // back-face or parallel
+            if (det < 1e-6f) continue
 
             val invDet = 1f / det
             val tx = ox - v0x; val ty = oy - v0y; val tz = oz - v0z
@@ -425,5 +475,6 @@ class SculptViewModel : ViewModel() {
         const val CLAY_RADIUS_METERS = 0.12f
         const val CLAY_SUBDIVISIONS = 4
         private const val HAND_INFERENCE_INTERVAL_MS = 33L
+        private const val HAND_RAY_SNAP_DEPTH_TOLERANCE_M = 0.16f
     }
 }

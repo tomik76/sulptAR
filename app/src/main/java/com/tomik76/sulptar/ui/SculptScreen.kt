@@ -1,11 +1,5 @@
 package com.tomik76.sulptar.ui
 
-import android.content.Context
-import android.hardware.camera2.CameraCharacteristics
-import android.hardware.camera2.CameraManager
-import android.os.Build
-import android.view.Surface
-import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -77,10 +71,6 @@ fun SculptRoute(
     }
 
     val cursorMeshHolder = remember { DynamicClayMeshHolder() }
-    val sensorOrientationCache = remember { HashMap<String, Int>() }
-    val cameraManager = remember(context) {
-        context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
-    }
 
     var gpuMeshReady by remember { mutableStateOf(false) }
     var cursorMeshReady by remember { mutableStateOf(false) }
@@ -149,7 +139,7 @@ fun SculptRoute(
                 engine = engine,
                 modelLoader = modelLoader,
                 materialLoader = materialLoader,
-                planeRenderer = true,
+                planeRenderer = !uiState.isClayPlaced,
                 sessionConfiguration = { session, config ->
                     config.planeFindingMode = Config.PlaneFindingMode.HORIZONTAL_AND_VERTICAL
                     config.lightEstimationMode = Config.LightEstimationMode.ENVIRONMENTAL_HDR
@@ -159,16 +149,10 @@ fun SculptRoute(
                         Config.DepthMode.DISABLED
                     }
                 },
-                onSessionUpdated = { session, frame ->
+                onSessionUpdated = { _, frame ->
                     latestFrame = frame
                     isTracking = frame.camera.trackingState == TrackingState.TRACKING
-                    val rotationDegrees = computeCameraRotationDegrees(
-                        context = context,
-                        cameraManager = cameraManager,
-                        cameraId = session.cameraConfig.cameraId,
-                        sensorOrientationCache = sensorOrientationCache
-                    )
-                    viewModel.onArFrame(frame, rotationDegrees, anchor?.pose)
+                    viewModel.onArFrame(frame, anchor?.pose)
                 },
                 onGestureListener = rememberOnGestureListener(
                     onSingleTapConfirmed = { e, _ ->
@@ -243,7 +227,6 @@ fun SculptRoute(
                 }
             }
 
-            // Touch-ray sculpting overlay when Touch mode is enabled and clay is placed
             if (uiState.isTouchSculptMode && uiState.isClayPlaced) {
                 Box(
                     modifier = Modifier
@@ -309,35 +292,4 @@ fun SculptRoute(
             )
         }
     }
-}
-
-private fun computeCameraRotationDegrees(
-    context: Context,
-    cameraManager: CameraManager,
-    cameraId: String,
-    sensorOrientationCache: MutableMap<String, Int>
-): Int {
-    val sensorOrientation = sensorOrientationCache.getOrPut(cameraId) {
-        runCatching {
-            cameraManager.getCameraCharacteristics(cameraId)
-                .get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
-        }.getOrDefault(90)
-    }
-
-    val displayRotation = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-        context.display.rotation
-    } else {
-        @Suppress("DEPRECATION")
-        (context.getSystemService(Context.WINDOW_SERVICE) as WindowManager).defaultDisplay.rotation
-    }
-
-    val displayDegrees = when (displayRotation) {
-        Surface.ROTATION_0 -> 0
-        Surface.ROTATION_90 -> 90
-        Surface.ROTATION_180 -> 180
-        Surface.ROTATION_270 -> 270
-        else -> 0
-    }
-
-    return (sensorOrientation - displayDegrees + 360) % 360
 }

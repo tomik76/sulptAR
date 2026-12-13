@@ -11,11 +11,13 @@ import java.nio.ByteOrder
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
+import kotlin.math.sqrt
 
 class Hand3DProjector {
     private var smoothedWorld: FloatArray? = null
     private var smoothedDepthMeters: Float? = null
     private var missedFrames = 0
+    private val projMatrix = FloatArray(16)
 
     fun reset() {
         smoothedWorld = null
@@ -65,8 +67,6 @@ class Hand3DProjector {
         val imgH = dims[1].toFloat().coerceAtLeast(1f)
         val fx = intrinsics.focalLength[0].coerceAtLeast(1f)
         val fy = intrinsics.focalLength[1].coerceAtLeast(1f)
-        val cx = intrinsics.principalPoint[0]
-        val cy = intrinsics.principalPoint[1]
 
         // 1. Estimate hand distance from known adult palm dimensions (~9.5cm height / ~8cm width)
         val palmHeightPx = hypot((wristRaw[0] - middleMcpRaw[0]) * imgW, (wristRaw[1] - middleMcpRaw[1]) * imgH)
@@ -92,15 +92,26 @@ class Hand3DProjector {
         } ?: rawZ
         smoothedDepthMeters = zSmoothed
 
-        // 3. Unproject CPU image coordinates -> ARCore camera space (+X right, +Y up, -Z forward) -> world space
-        val px = indexTipRaw[0] * imgW
-        val py = indexTipRaw[1] * imgH
-        val camPoint = floatArrayOf(
-            ((px - cx) / fx) * zSmoothed,
-            -((py - cy) / fy) * zSmoothed,
-            -zSmoothed
+        // 3. Unproject via ARCore's own display-oriented projection matrix and displayOrientedPose
+        val ndcCoords = FloatArray(2)
+        frame.transformCoordinates2d(
+            Coordinates2d.IMAGE_NORMALIZED,
+            indexTipRaw,
+            Coordinates2d.OPENGL_NORMALIZED_DEVICE_COORDINATES,
+            ndcCoords
         )
-        val rawWorld = frame.camera.pose.transformPoint(camPoint)
+
+        frame.camera.getProjectionMatrix(projMatrix, 0, 0.05f, 10.0f)
+        val p0 = projMatrix[0].let { if (abs(it) > 1e-5f) it else 1f }
+        val p5 = projMatrix[5].let { if (abs(it) > 1e-5f) it else 1f }
+        val p8 = projMatrix[8]
+        val p9 = projMatrix[9]
+
+        val camX = ((ndcCoords[0] + p8) / p0) * zSmoothed
+        val camY = ((ndcCoords[1] + p9) / p5) * zSmoothed
+        val camZ = -zSmoothed
+
+        val rawWorld = frame.camera.displayOrientedPose.transformPoint(floatArrayOf(camX, camY, camZ))
 
         // 4. Adaptive EMA smoothing in 3D world space
         val smoothed = smoothedWorld?.let { prev ->
@@ -109,7 +120,7 @@ class Hand3DProjector {
                 rawWorld[1] - prev[1],
                 rawWorld[2] - prev[2]
             )
-            val alpha = if (jump > 0.06f) 0.55f else 0.32f
+            val alpha = if (jump > 0.06f) 0.55f else 0.35f
             floatArrayOf(
                 prev[0] + alpha * (rawWorld[0] - prev[0]),
                 prev[1] + alpha * (rawWorld[1] - prev[1]),
@@ -187,18 +198,18 @@ class Hand3DProjector {
     }
 
     private fun unrotateToRawNormalized(lm: FloatArray, rotationDegrees: Int): FloatArray {
-        val uRot = lm[0]
-        val vRot = lm[1]
+        val uDisp = lm[0]
+        val vDisp = lm[1]
         return when (((rotationDegrees % 360) + 360) % 360) {
-            90 -> floatArrayOf(vRot, 1f - uRot)
-            180 -> floatArrayOf(1f - uRot, 1f - vRot)
-            270 -> floatArrayOf(1f - vRot, uRot)
-            else -> floatArrayOf(uRot, vRot)
+            90 -> floatArrayOf(vDisp, 1f - uDisp)
+            180 -> floatArrayOf(1f - uDisp, 1f - vDisp)
+            270 -> floatArrayOf(1f - vDisp, uDisp)
+            else -> floatArrayOf(uDisp, vDisp)
         }
     }
 
     private fun hypot3(dx: Float, dy: Float, dz: Float): Float {
-        return kotlin.math.sqrt(dx * dx + dy * dy + dz * dz)
+        return sqrt(dx * dx + dy * dy + dz * dz)
     }
 
     companion object {

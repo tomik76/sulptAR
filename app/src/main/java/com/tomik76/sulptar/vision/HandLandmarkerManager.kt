@@ -91,25 +91,29 @@ class HandLandmarkerManager(
         }
 
         try {
+            val normalizedRot = ((rotationDegrees % 360) + 360) % 360
             val step = if (image.width >= 960) 2 else 1
-            val outW = image.width / step
-            val outH = image.height / step
-            if (outW <= 0 || outH <= 0) {
+            val srcW = image.width / step
+            val srcH = image.height / step
+            if (srcW <= 0 || srcH <= 0) {
                 isProcessing.set(false)
                 return
             }
 
+            // Pre-rotate into upright display orientation so MediaPipe sees exact screen orientation
+            val outW = if (normalizedRot == 90 || normalizedRot == 270) srcH else srcW
+            val outH = if (normalizedRot == 90 || normalizedRot == 270) srcW else srcH
+
             ensureBuffers(outW, outH)
-            yuv420ToArgb(image, outW, outH, step, argbPixels)
+            yuv420ToUprightArgb(image, srcW, srcH, outW, outH, step, normalizedRot, argbPixels)
 
             pingPongIdx = (pingPongIdx + 1) and 1
             val bmp = pingPongBitmaps[pingPongIdx]!!
             bmp.setPixels(argbPixels, 0, outW, 0, 0, outW, outH)
 
             val mpImage = BitmapImageBuilder(bmp).build()
-            val normalizedRot = ((rotationDegrees % 360) + 360) % 360
             val imageOptions = ImageProcessingOptions.builder()
-                .setRotationDegrees(normalizedRot)
+                .setRotationDegrees(0)
                 .build()
 
             val safeTimestamp = max(timestampMs, lastTimestampMs + 1L)
@@ -153,11 +157,14 @@ class HandLandmarkerManager(
         }
     }
 
-    private fun yuv420ToArgb(
+    private fun yuv420ToUprightArgb(
         image: Image,
-        outWidth: Int,
-        outHeight: Int,
+        srcW: Int,
+        srcH: Int,
+        outW: Int,
+        outH: Int,
         step: Int,
+        rotationDegrees: Int,
         outPixels: IntArray
     ) {
         val planes = image.planes
@@ -182,19 +189,36 @@ class HandLandmarkerManager(
         if (yLimit <= 0 || uLimit <= 0 || vLimit <= 0) return
 
         var outIdx = 0
-        for (dy in 0 until outHeight) {
-            val srcY = dy * step
-            val yRowOffset = srcY * yRowStride
-            val uvRow = srcY shr 1
-            val uRowOffset = uvRow * uRowStride
-            val vRowOffset = uvRow * vRowStride
+        for (dstY in 0 until outH) {
+            for (dstX in 0 until outW) {
+                val sx: Int
+                val sy: Int
+                when (rotationDegrees) {
+                    90 -> {
+                        sx = dstY
+                        sy = (srcH - 1) - dstX
+                    }
+                    180 -> {
+                        sx = (srcW - 1) - dstX
+                        sy = (srcH - 1) - dstY
+                    }
+                    270 -> {
+                        sx = (srcW - 1) - dstY
+                        sy = dstX
+                    }
+                    else -> {
+                        sx = dstX
+                        sy = dstY
+                    }
+                }
 
-            for (dx in 0 until outWidth) {
-                val srcX = dx * step
-                val yIdx = (yRowOffset + srcX * yPixelStride).coerceIn(0, yLimit - 1)
-                val uvCol = srcX shr 1
-                val uIdx = (uRowOffset + uvCol * uPixelStride).coerceIn(0, uLimit - 1)
-                val vIdx = (vRowOffset + uvCol * vPixelStride).coerceIn(0, vLimit - 1)
+                val rawX = sx * step
+                val rawY = sy * step
+                val yIdx = (rawY * yRowStride + rawX * yPixelStride).coerceIn(0, yLimit - 1)
+                val uvRow = rawY shr 1
+                val uvCol = rawX shr 1
+                val uIdx = (uvRow * uRowStride + uvCol * uPixelStride).coerceIn(0, uLimit - 1)
+                val vIdx = (uvRow * vRowStride + uvCol * vPixelStride).coerceIn(0, vLimit - 1)
 
                 val yVal = yBuf.get(yIdx).toInt() and 0xFF
                 val uVal = (uBuf.get(uIdx).toInt() and 0xFF) - 128
