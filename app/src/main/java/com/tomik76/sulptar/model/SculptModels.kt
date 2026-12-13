@@ -22,6 +22,12 @@ enum class HandGesture {
     FIST_GRAB
 }
 
+data class WorldPoint(
+    val x: Float,
+    val y: Float,
+    val z: Float
+)
+
 data class Hand3DPose(
     val indexTipWorld: FloatArray?,
     val pinchDistanceNormalized: Float,
@@ -60,6 +66,8 @@ data class SculptUiState(
     val trackingStatus: String = "Scanning surfaces...",
     val isHandDetected: Boolean = false,
     val isPinchActive: Boolean = false,
+    val handGesture: HandGesture = HandGesture.NONE,
+    val handCursorWorld: WorldPoint? = null,
     val fps: Int = 0,
     val vertexCount: Int = 0,
     val triangleCount: Int = 0,

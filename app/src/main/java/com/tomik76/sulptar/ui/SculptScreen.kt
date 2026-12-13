@@ -1,5 +1,11 @@
 package com.tomik76.sulptar.ui
 
+import android.content.Context
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
+import android.os.Build
+import android.view.Surface
+import android.view.WindowManager
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -7,11 +13,13 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.google.android.filament.LightManager
 import com.google.android.filament.RenderableManager
@@ -21,6 +29,8 @@ import com.google.ar.core.Frame
 import com.google.ar.core.Plane
 import com.google.ar.core.Point
 import com.google.ar.core.TrackingState
+import com.tomik76.sulptar.render.DynamicClayMeshHolder
+import com.tomik76.sulptar.sculpt.IcosphereGenerator
 import io.github.sceneview.ar.ARSceneView
 import io.github.sceneview.math.Position
 import io.github.sceneview.rememberEngine
@@ -32,6 +42,7 @@ import io.github.sceneview.rememberOnGestureListener
 fun SculptRoute(
     viewModel: SculptViewModel = viewModel()
 ) {
+    val context = LocalContext.current
     val uiState by viewModel.uiState.collectAsState()
     val engine = rememberEngine()
     val modelLoader = rememberModelLoader(engine)
@@ -44,21 +55,55 @@ fun SculptRoute(
             roughness = 0.65f
         )
     }
+    val cursorIdleMaterial = remember(materialLoader) {
+        materialLoader.createColorInstance(
+            color = Color(0xFF38BDF8),
+            metallic = 0f,
+            roughness = 0.25f
+        )
+    }
+    val cursorPinchMaterial = remember(materialLoader) {
+        materialLoader.createColorInstance(
+            color = Color(0xFF22C55E),
+            metallic = 0f,
+            roughness = 0.2f
+        )
+    }
+
+    val cursorMeshHolder = remember { DynamicClayMeshHolder() }
+    val sensorOrientationCache = remember { HashMap<String, Int>() }
+    val cameraManager = remember(context) {
+        context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+    }
 
     var gpuMeshReady by remember { mutableStateOf(false) }
+    var cursorMeshReady by remember { mutableStateOf(false) }
     var anchor by remember { mutableStateOf<Anchor?>(null) }
     var latestFrame by remember { mutableStateOf<Frame?>(null) }
     var isTracking by remember { mutableStateOf(false) }
+
+    DisposableEffect(context) {
+        viewModel.initHandTracking(context)
+        onDispose { }
+    }
 
     DisposableEffect(engine) {
         viewModel.initializeGpuMesh(engine)
         gpuMeshReady = viewModel.meshHolder.vertexBuffer != null &&
             viewModel.meshHolder.indexBuffer != null
+
+        val cursorSphere = IcosphereGenerator.generate(radiusMeters = 0.012f, subdivisions = 2)
+        cursorMeshHolder.initialize(engine, cursorSphere)
+        cursorMeshReady = cursorMeshHolder.vertexBuffer != null &&
+            cursorMeshHolder.indexBuffer != null
+
         onDispose {
             gpuMeshReady = false
+            cursorMeshReady = false
             anchor?.let { runCatching { it.detach() } }
             anchor = null
             viewModel.disposeGpuMesh(engine)
+            cursorMeshHolder.dispose(engine)
         }
     }
 
@@ -85,12 +130,16 @@ fun SculptRoute(
                         Config.DepthMode.DISABLED
                     }
                 },
-                onSessionUpdated = { _, frame ->
+                onSessionUpdated = { session, frame ->
                     latestFrame = frame
-                    val tracking = frame.camera.trackingState == TrackingState.TRACKING
-                    isTracking = tracking
-                    viewModel.updateTrackingState(tracking)
-                    // TODO(sulptAR): Acquire camera image from frame, feed to MediaPipe hand landmarker, update UI / hand pose.
+                    isTracking = frame.camera.trackingState == TrackingState.TRACKING
+                    val rotationDegrees = computeCameraRotationDegrees(
+                        context = context,
+                        cameraManager = cameraManager,
+                        cameraId = session.cameraConfig.cameraId,
+                        sensorOrientationCache = sensorOrientationCache
+                    )
+                    viewModel.onArFrame(frame, rotationDegrees)
                 },
                 onGestureListener = rememberOnGestureListener(
                     onSingleTapConfirmed = { e, _ ->
@@ -140,6 +189,29 @@ fun SculptRoute(
                         )
                     }
                 }
+
+                val cursor = uiState.handCursorWorld
+                val cursorVb = cursorMeshHolder.vertexBuffer
+                val cursorIb = cursorMeshHolder.indexBuffer
+                if (cursor != null && cursorMeshReady && cursorVb != null && cursorIb != null) {
+                    key(uiState.isPinchActive) {
+                        MeshNode(
+                            primitiveType = RenderableManager.PrimitiveType.TRIANGLES,
+                            vertexBuffer = cursorVb,
+                            indexBuffer = cursorIb,
+                            materialInstance = if (uiState.isPinchActive) {
+                                cursorPinchMaterial
+                            } else {
+                                cursorIdleMaterial
+                            },
+                            apply = {
+                                position = Position(cursor.x, cursor.y, cursor.z)
+                                isShadowCaster = false
+                                isShadowReceiver = false
+                            }
+                        )
+                    }
+                }
             }
 
             SculptOverlayHud(
@@ -161,4 +233,35 @@ fun SculptRoute(
             )
         }
     }
+}
+
+private fun computeCameraRotationDegrees(
+    context: Context,
+    cameraManager: CameraManager,
+    cameraId: String,
+    sensorOrientationCache: MutableMap<String, Int>
+): Int {
+    val sensorOrientation = sensorOrientationCache.getOrPut(cameraId) {
+        runCatching {
+            cameraManager.getCameraCharacteristics(cameraId)
+                .get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
+        }.getOrDefault(90)
+    }
+
+    val displayRotation = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        context.display?.rotation ?: Surface.ROTATION_0
+    } else {
+        @Suppress("DEPRECATION")
+        (context.getSystemService(Context.WINDOW_SERVICE) as WindowManager).defaultDisplay.rotation
+    }
+
+    val displayDegrees = when (displayRotation) {
+        Surface.ROTATION_0 -> 0
+        Surface.ROTATION_90 -> 90
+        Surface.ROTATION_180 -> 180
+        Surface.ROTATION_270 -> 270
+        else -> 0
+    }
+
+    return (sensorOrientation - displayDegrees + 360) % 360
 }
