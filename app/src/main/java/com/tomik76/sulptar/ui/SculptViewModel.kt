@@ -4,7 +4,9 @@ import android.content.Context
 import android.os.SystemClock
 import androidx.lifecycle.ViewModel
 import com.google.android.filament.Engine
+import com.google.ar.core.Coordinates2d
 import com.google.ar.core.Frame
+import com.google.ar.core.Pose
 import com.google.ar.core.TrackingState
 import com.google.ar.core.exceptions.NotYetAvailableException
 import com.tomik76.sulptar.ar.Hand3DProjector
@@ -24,6 +26,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.sqrt
 
 class SculptViewModel : ViewModel() {
     private val _uiState = MutableStateFlow(SculptUiState())
@@ -37,7 +40,9 @@ class SculptViewModel : ViewModel() {
     private val pendingDetection = AtomicReference<PendingHandDetection?>(null)
     private val hasNewDetection = AtomicBoolean(false)
     private var lastInferenceDispatchMs = 0L
+    private var lastSculptTickMs = 0L
     private var pinchLatched = false
+    private var handStrokeWasActive = false
 
     private val handLandmarkerManager = HandLandmarkerManager { landmarks, rotationDegrees ->
         pendingDetection.set(PendingHandDetection(landmarks, rotationDegrees))
@@ -69,7 +74,7 @@ class SculptViewModel : ViewModel() {
         meshHolder.dispose(engine)
     }
 
-    fun onArFrame(frame: Frame, rotationDegrees: Int) {
+    fun onArFrame(frame: Frame, rotationDegrees: Int, anchorPose: Pose?) {
         val isTracking = frame.camera.trackingState == TrackingState.TRACKING
         updateTrackingState(isTracking)
 
@@ -84,7 +89,6 @@ class SculptViewModel : ViewModel() {
                 Pair(HandGesture.NONE, 0f)
             }
 
-            // Pinch hysteresis so sculpting doesn't flicker near threshold
             pinchLatched = if (landmarks != null) {
                 val pinchRatio = GestureClassifier.computePinchRatio(landmarks)
                 if (pinchLatched) {
@@ -109,19 +113,47 @@ class SculptViewModel : ViewModel() {
             val handDetected = cursorPoint != null && landmarks != null
             val pinchActive = handDetected && pinchLatched
 
+            val currentState = _uiState.value
+            val nowMs = SystemClock.uptimeMillis()
+            var meshEdited = false
+
+            if (currentState.isClayPlaced && anchorPose != null && pinchActive && cursorPoint != null) {
+                if (!handStrokeWasActive) {
+                    brushEngine.beginStroke()
+                    handStrokeWasActive = true
+                    lastSculptTickMs = nowMs - 16L
+                }
+                val dt = ((nowMs - lastSculptTickMs).coerceIn(8L, 45L)) / 1000f
+                lastSculptTickMs = nowMs
+
+                val localTip = worldToClayLocal(cursorPoint.x, cursorPoint.y, cursorPoint.z, anchorPose)
+                meshEdited = brushEngine.applyBrush(localTip, currentState.activeBrush, dt)
+            } else if (handStrokeWasActive) {
+                brushEngine.endStroke()
+                handStrokeWasActive = false
+            }
+
+            val mesh = brushEngine.currentMesh
             _uiState.update { state ->
                 val statusText = when {
                     !state.isClayPlaced -> state.trackingStatus
-                    pinchActive -> "Pinch active (${state.activeBrush.mode.name})"
-                    handDetected -> "Hand detected — pinch thumb & index to sculpt"
-                    else -> "Clay placed! Show your hand to the camera"
+                    state.isTouchSculptMode -> "Touch Sculpt ON — drag directly on clay"
+                    meshEdited -> "Sculpting (${state.activeBrush.mode.name})!"
+                    pinchActive -> "Pinch active — move fingertip onto clay"
+                    handDetected -> "Hand detected — pinch on clay to sculpt"
+                    else -> "Clay placed! Show hand or enable Touch mode"
                 }
                 state.copy(
                     isHandDetected = handDetected,
                     isPinchActive = pinchActive,
                     handGesture = pose.gesture,
                     handCursorWorld = cursorPoint,
-                    trackingStatus = statusText
+                    trackingStatus = statusText,
+                    vertexCount = mesh.vertexCount,
+                    triangleCount = mesh.triangleCount,
+                    canUndo = brushEngine.canUndo(),
+                    canRedo = brushEngine.canRedo(),
+                    meshRevision = if (meshEdited) state.meshRevision + 1L else state.meshRevision
                 )
             }
         }
@@ -144,6 +176,133 @@ class SculptViewModel : ViewModel() {
                 handLandmarkerManager.detectAsync(image, nowMs, rotationDegrees)
             }
         }
+    }
+
+    fun beginTouchStroke() {
+        brushEngine.beginStroke()
+        lastSculptTickMs = SystemClock.uptimeMillis() - 16L
+    }
+
+    fun endTouchStroke() {
+        brushEngine.endStroke()
+    }
+
+    fun sculptFromScreenDrag(
+        frame: Frame,
+        anchorPose: Pose,
+        normX: Float,
+        normY: Float
+    ) {
+        val state = _uiState.value
+        if (!state.isClayPlaced || frame.camera.trackingState != TrackingState.TRACKING) return
+
+        val viewCoords = floatArrayOf(normX.coerceIn(0f, 1f), normY.coerceIn(0f, 1f))
+        val imgNorm = FloatArray(2)
+        frame.transformCoordinates2d(
+            Coordinates2d.VIEW_NORMALIZED,
+            viewCoords,
+            Coordinates2d.IMAGE_NORMALIZED,
+            imgNorm
+        )
+
+        val intrinsics = frame.camera.imageIntrinsics
+        val dims = intrinsics.imageDimensions
+        val imgW = dims[0].toFloat().coerceAtLeast(1f)
+        val imgH = dims[1].toFloat().coerceAtLeast(1f)
+        val fx = intrinsics.focalLength[0].coerceAtLeast(1f)
+        val fy = intrinsics.focalLength[1].coerceAtLeast(1f)
+        val cx = intrinsics.principalPoint[0]
+        val cy = intrinsics.principalPoint[1]
+
+        val px = imgNorm[0] * imgW
+        val py = imgNorm[1] * imgH
+        val dirCamX = (px - cx) / fx
+        val dirCamY = -(py - cy) / fy
+        val dirCamZ = -1f
+        val dLen = sqrt(dirCamX * dirCamX + dirCamY * dirCamY + dirCamZ * dirCamZ).coerceAtLeast(1e-6f)
+
+        val camPose = frame.camera.pose
+        val rayOriginWorld = camPose.transformPoint(floatArrayOf(0f, 0f, 0f))
+        val rayTipWorld = camPose.transformPoint(
+            floatArrayOf(dirCamX / dLen, dirCamY / dLen, dirCamZ / dLen)
+        )
+
+        val originLocal = worldToClayLocal(rayOriginWorld[0], rayOriginWorld[1], rayOriginWorld[2], anchorPose)
+        val tipLocal = worldToClayLocal(rayTipWorld[0], rayTipWorld[1], rayTipWorld[2], anchorPose)
+        val dirLocal = floatArrayOf(
+            tipLocal[0] - originLocal[0],
+            tipLocal[1] - originLocal[1],
+            tipLocal[2] - originLocal[2]
+        )
+
+        val hitLocal = intersectRayWithClayMesh(originLocal, dirLocal) ?: return
+        val nowMs = SystemClock.uptimeMillis()
+        val dt = ((nowMs - lastSculptTickMs).coerceIn(8L, 45L)) / 1000f
+        lastSculptTickMs = nowMs
+
+        if (brushEngine.applyBrush(hitLocal, state.activeBrush, dt)) {
+            updateStateFromEngine()
+        }
+    }
+
+    private fun worldToClayLocal(wx: Float, wy: Float, wz: Float, anchorPose: Pose): FloatArray {
+        val anchorLocal = anchorPose.inverse().transformPoint(floatArrayOf(wx, wy, wz))
+        return floatArrayOf(
+            anchorLocal[0],
+            anchorLocal[1] - CLAY_RADIUS_METERS,
+            anchorLocal[2]
+        )
+    }
+
+    private fun intersectRayWithClayMesh(origin: FloatArray, dir: FloatArray): FloatArray? {
+        val mesh = brushEngine.currentMesh
+        val pos = mesh.positions
+        val idx = mesh.indices
+        var bestT = Float.POSITIVE_INFINITY
+
+        val ox = origin[0]; val oy = origin[1]; val oz = origin[2]
+        val dx = dir[0]; val dy = dir[1]; val dz = dir[2]
+
+        for (t in 0 until mesh.triangleCount) {
+            val base = t * 3
+            val b0 = idx[base] * 3
+            val b1 = idx[base + 1] * 3
+            val b2 = idx[base + 2] * 3
+
+            val v0x = pos[b0]; val v0y = pos[b0 + 1]; val v0z = pos[b0 + 2]
+            val e1x = pos[b1] - v0x; val e1y = pos[b1 + 1] - v0y; val e1z = pos[b1 + 2] - v0z
+            val e2x = pos[b2] - v0x; val e2y = pos[b2 + 1] - v0y; val e2z = pos[b2 + 2] - v0z
+
+            // Möller–Trumbore ray-triangle intersection
+            val px = dy * e2z - dz * e2y
+            val py = dz * e2x - dx * e2z
+            val pz = dx * e2y - dy * e2x
+            val det = e1x * px + e1y * py + e1z * pz
+            if (det < 1e-6f) continue // back-face or parallel
+
+            val invDet = 1f / det
+            val tx = ox - v0x; val ty = oy - v0y; val tz = oz - v0z
+            val u = (tx * px + ty * py + tz * pz) * invDet
+            if (u < 0f || u > 1f) continue
+
+            val qx = ty * e1z - tz * e1y
+            val qy = tz * e1x - tx * e1z
+            val qz = tx * e1y - ty * e1x
+            val v = (dx * qx + dy * qy + dz * qz) * invDet
+            if (v < 0f || u + v > 1f) continue
+
+            val hitT = (e2x * qx + e2y * qy + e2z * qz) * invDet
+            if (hitT > 0.01f && hitT < bestT) {
+                bestT = hitT
+            }
+        }
+
+        if (!bestT.isFinite()) return null
+        return floatArrayOf(
+            ox + dx * bestT,
+            oy + dy * bestT,
+            oz + dz * bestT
+        )
     }
 
     private fun updateTrackingState(isTracking: Boolean) {
@@ -183,11 +342,32 @@ class SculptViewModel : ViewModel() {
         }
     }
 
+    fun toggleTouchSculptMode() {
+        _uiState.update { state ->
+            val nextTouch = !state.isTouchSculptMode
+            val status = if (state.isClayPlaced) {
+                if (nextTouch) "Touch Sculpt ON — drag directly on clay"
+                else "Clay placed! Show hand or enable Touch mode"
+            } else {
+                state.trackingStatus
+            }
+            state.copy(isTouchSculptMode = nextTouch, trackingStatus = status)
+        }
+    }
+
+    fun setStatusMessage(message: String) {
+        _uiState.update { it.copy(trackingStatus = message) }
+    }
+
     fun placeClay() {
         _uiState.update {
             it.copy(
                 isClayPlaced = true,
-                trackingStatus = "Clay placed! Show your hand to the camera"
+                trackingStatus = if (it.isTouchSculptMode) {
+                    "Touch Sculpt ON — drag directly on clay"
+                } else {
+                    "Clay placed! Show hand or enable Touch mode"
+                }
             )
         }
     }
@@ -195,6 +375,7 @@ class SculptViewModel : ViewModel() {
     fun resetClay() {
         val fresh = IcosphereGenerator.generate(CLAY_RADIUS_METERS, CLAY_SUBDIVISIONS)
         brushEngine.reset(fresh)
+        handStrokeWasActive = false
         updateStateFromEngine(
             isClayPlaced = false,
             trackingStatus = "Tap a surface to place clay"

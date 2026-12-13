@@ -1,267 +1,203 @@
 package com.tomik76.sulptar.ui
 
-import android.content.Context
-import android.hardware.camera2.CameraCharacteristics
-import android.hardware.camera2.CameraManager
-import android.os.Build
-import android.view.Surface
-import android.view.WindowManager
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
-import androidx.lifecycle.viewmodel.compose.viewModel
-import com.google.android.filament.LightManager
-import com.google.android.filament.RenderableManager
-import com.google.ar.core.Anchor
-import com.google.ar.core.Config
-import com.google.ar.core.Frame
-import com.google.ar.core.Plane
-import com.google.ar.core.Point
-import com.google.ar.core.TrackingState
-import com.tomik76.sulptar.render.DynamicClayMeshHolder
-import com.tomik76.sulptar.sculpt.IcosphereGenerator
-import io.github.sceneview.ar.ARSceneView
-import io.github.sceneview.math.Position
-import io.github.sceneview.rememberEngine
-import io.github.sceneview.rememberMaterialLoader
-import io.github.sceneview.rememberModelLoader
-import io.github.sceneview.rememberOnGestureListener
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.tomik76.sulptar.model.BrushMode
+import com.tomik76.sulptar.model.SculptUiState
+import java.util.Locale
 
 @Composable
-fun SculptRoute(
-    viewModel: SculptViewModel = viewModel()
+fun SculptOverlayHud(
+    uiState: SculptUiState,
+    onBrushSelected: (BrushMode) -> Unit,
+    onRadiusChanged: (Float) -> Unit,
+    onStrengthChanged: (Float) -> Unit,
+    onToggleMirrorX: () -> Unit,
+    onToggleTouchSculpt: () -> Unit,
+    onUndo: () -> Unit,
+    onRedo: () -> Unit,
+    onReset: () -> Unit,
+    onExport: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
-    val uiState by viewModel.uiState.collectAsState()
-    val engine = rememberEngine()
-    val modelLoader = rememberModelLoader(engine)
-    val materialLoader = rememberMaterialLoader(engine)
-
-    val clayMaterial = remember(materialLoader) {
-        materialLoader.createColorInstance(
-            color = Color(0xFFC87D55),
-            metallic = 0f,
-            roughness = 0.65f
-        )
-    }
-    val cursorIdleMaterial = remember(materialLoader) {
-        materialLoader.createColorInstance(
-            color = Color(0xFF38BDF8),
-            metallic = 0f,
-            roughness = 0.25f
-        )
-    }
-    val cursorPinchMaterial = remember(materialLoader) {
-        materialLoader.createColorInstance(
-            color = Color(0xFF22C55E),
-            metallic = 0f,
-            roughness = 0.2f
-        )
-    }
-
-    val cursorMeshHolder = remember { DynamicClayMeshHolder() }
-    val sensorOrientationCache = remember { HashMap<String, Int>() }
-    val cameraManager = remember(context) {
-        context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
-    }
-
-    var gpuMeshReady by remember { mutableStateOf(false) }
-    var cursorMeshReady by remember { mutableStateOf(false) }
-    var anchor by remember { mutableStateOf<Anchor?>(null) }
-    var latestFrame by remember { mutableStateOf<Frame?>(null) }
-    var isTracking by remember { mutableStateOf(false) }
-
-    DisposableEffect(context) {
-        viewModel.initHandTracking(context)
-        onDispose { }
-    }
-
-    DisposableEffect(engine) {
-        viewModel.initializeGpuMesh(engine)
-        gpuMeshReady = viewModel.meshHolder.vertexBuffer != null &&
-            viewModel.meshHolder.indexBuffer != null
-
-        val cursorSphere = IcosphereGenerator.generate(radiusMeters = 0.012f, subdivisions = 2)
-        cursorMeshHolder.initialize(engine, cursorSphere)
-        cursorMeshReady = cursorMeshHolder.vertexBuffer != null &&
-            cursorMeshHolder.indexBuffer != null
-
-        onDispose {
-            gpuMeshReady = false
-            cursorMeshReady = false
-            anchor?.let { runCatching { it.detach() } }
-            anchor = null
-            viewModel.disposeGpuMesh(engine)
-            cursorMeshHolder.dispose(engine)
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(12.dp)
+    ) {
+        // Top Status Pill
+        Surface(
+            modifier = Modifier.align(Alignment.TopCenter),
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+            tonalElevation = 4.dp
+        ) {
+            Text(
+                text = uiState.trackingStatus,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
-    }
 
-    LaunchedEffect(engine, uiState.meshRevision, gpuMeshReady) {
-        if (gpuMeshReady) {
-            viewModel.syncGpuMesh(engine)
-        }
-    }
-
-    CameraPermissionGate {
-        Box(modifier = Modifier.fillMaxSize()) {
-            ARSceneView(
-                modifier = Modifier.fillMaxSize(),
-                engine = engine,
-                modelLoader = modelLoader,
-                materialLoader = materialLoader,
-                planeRenderer = true,
-                sessionConfiguration = { session, config ->
-                    config.planeFindingMode = Config.PlaneFindingMode.HORIZONTAL_AND_VERTICAL
-                    config.lightEstimationMode = Config.LightEstimationMode.ENVIRONMENTAL_HDR
-                    config.depthMode = if (session.isDepthModeSupported(Config.DepthMode.AUTOMATIC)) {
-                        Config.DepthMode.AUTOMATIC
-                    } else {
-                        Config.DepthMode.DISABLED
-                    }
-                },
-                onSessionUpdated = { session, frame ->
-                    latestFrame = frame
-                    isTracking = frame.camera.trackingState == TrackingState.TRACKING
-                    val rotationDegrees = computeCameraRotationDegrees(
-                        context = context,
-                        cameraManager = cameraManager,
-                        cameraId = session.cameraConfig.cameraId,
-                        sensorOrientationCache = sensorOrientationCache
-                    )
-                    viewModel.onArFrame(frame, rotationDegrees)
-                },
-                onGestureListener = rememberOnGestureListener(
-                    onSingleTapConfirmed = { e, _ ->
-                        if (!isTracking) return@rememberOnGestureListener
-                        val hit = latestFrame
-                            ?.hitTest(e)
-                            ?.firstOrNull { result ->
-                                val trackable = result.trackable
-                                trackable.trackingState == TrackingState.TRACKING &&
-                                    (trackable is Point ||
-                                        (trackable is Plane && trackable.isPoseInPolygon(result.hitPose)))
-                            }
-                        val newAnchor = hit?.let { runCatching { it.createAnchor() }.getOrNull() }
-                        if (newAnchor != null) {
-                            anchor?.let { old -> runCatching { old.detach() } }
-                            anchor = newAnchor
-                            viewModel.placeClay()
-                        }
-                    }
-                )
+        // Bottom Controls Bar
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            // Scrollable brush modes & toggles row
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                LightNode(type = LightManager.Type.DIRECTIONAL, intensity = 100_000f)
-
-                val currentAnchor = anchor
-                val vb = viewModel.meshHolder.vertexBuffer
-                val ib = viewModel.meshHolder.indexBuffer
-                if (currentAnchor != null && gpuMeshReady && vb != null && ib != null) {
-                    AnchorNode(anchor = currentAnchor) {
-                        MeshNode(
-                            primitiveType = RenderableManager.PrimitiveType.TRIANGLES,
-                            vertexBuffer = vb,
-                            indexBuffer = ib,
-                            materialInstance = clayMaterial,
-                            apply = {
-                                position = Position(y = SculptViewModel.CLAY_RADIUS_METERS)
-                                isShadowCaster = true
-                                isShadowReceiver = true
-                                engine.renderableManager.let { rm ->
-                                    if (rm.hasComponent(entity)) {
-                                        rm.setAxisAlignedBoundingBox(
-                                            rm.getInstance(entity),
-                                            viewModel.meshHolder.boundingBox
-                                        )
-                                    }
-                                }
-                            }
-                        )
-                    }
+                BrushMode.entries.forEach { mode ->
+                    FilterChip(
+                        selected = uiState.activeBrush.mode == mode,
+                        onClick = { onBrushSelected(mode) },
+                        label = { Text(text = mode.name, maxLines = 1) }
+                    )
                 }
 
-                val cursor = uiState.handCursorWorld
-                val cursorVb = cursorMeshHolder.vertexBuffer
-                val cursorIb = cursorMeshHolder.indexBuffer
-                if (cursor != null && cursorMeshReady && cursorVb != null && cursorIb != null) {
-                    key(uiState.isPinchActive) {
-                        MeshNode(
-                            primitiveType = RenderableManager.PrimitiveType.TRIANGLES,
-                            vertexBuffer = cursorVb,
-                            indexBuffer = cursorIb,
-                            materialInstance = if (uiState.isPinchActive) {
-                                cursorPinchMaterial
-                            } else {
-                                cursorIdleMaterial
-                            },
-                            apply = {
-                                position = Position(cursor.x, cursor.y, cursor.z)
-                                isShadowCaster = false
-                                isShadowReceiver = false
-                            }
+                FilterChip(
+                    selected = uiState.activeBrush.mirrorX,
+                    onClick = onToggleMirrorX,
+                    label = { Text(text = "Mirror X", maxLines = 1) }
+                )
+
+                FilterChip(
+                    selected = uiState.isTouchSculptMode,
+                    onClick = onToggleTouchSculpt,
+                    label = { Text(text = "Touch", maxLines = 1) }
+                )
+            }
+
+            // Sliders & Actions
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = String.format(
+                                Locale.US,
+                                "Size %.1fcm",
+                                uiState.activeBrush.radiusMeters * 100f
+                            ),
+                            style = MaterialTheme.typography.bodyMedium
                         )
+                        Slider(
+                            value = uiState.activeBrush.radiusMeters,
+                            onValueChange = onRadiusChanged,
+                            valueRange = 0.015f..0.10f,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = String.format(
+                                Locale.US,
+                                "Power %d%%",
+                                (uiState.activeBrush.strength * 100f).toInt()
+                            ),
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        Slider(
+                            value = uiState.activeBrush.strength,
+                            onValueChange = onStrengthChanged,
+                            valueRange = 0.1f..1.0f,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onUndo,
+                            enabled = uiState.canUndo,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Undo", maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = onRedo,
+                            enabled = uiState.canRedo,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Redo", maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = onReset,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Reset", maxLines = 1)
+                        }
+                        Button(
+                            onClick = onExport,
+                            enabled = uiState.isClayPlaced,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.primary
+                            ),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("OBJ", maxLines = 1)
+                        }
                     }
                 }
             }
-
-            SculptOverlayHud(
-                uiState = uiState,
-                onBrushSelected = { viewModel.setBrushMode(it) },
-                onRadiusChanged = { viewModel.setBrushRadius(it) },
-                onStrengthChanged = { viewModel.setBrushStrength(it) },
-                onUndo = { viewModel.undo() },
-                onRedo = { viewModel.redo() },
-                onReset = {
-                    anchor?.let { runCatching { it.detach() } }
-                    anchor = null
-                    viewModel.resetClay()
-                },
-                onExport = {
-                    val obj = viewModel.exportObj()
-                    // TODO(sulptAR): Handle OBJ file export saving/sharing.
-                }
-            )
         }
     }
-}
-
-private fun computeCameraRotationDegrees(
-    context: Context,
-    cameraManager: CameraManager,
-    cameraId: String,
-    sensorOrientationCache: MutableMap<String, Int>
-): Int {
-    val sensorOrientation = sensorOrientationCache.getOrPut(cameraId) {
-        runCatching {
-            cameraManager.getCameraCharacteristics(cameraId)
-                .get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
-        }.getOrDefault(90)
-    }
-
-    val displayRotation = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-        context.display?.rotation ?: Surface.ROTATION_0
-    } else {
-        @Suppress("DEPRECATION")
-        (context.getSystemService(Context.WINDOW_SERVICE) as WindowManager).defaultDisplay.rotation
-    }
-
-    val displayDegrees = when (displayRotation) {
-        Surface.ROTATION_0 -> 0
-        Surface.ROTATION_90 -> 90
-        Surface.ROTATION_180 -> 180
-        Surface.ROTATION_270 -> 270
-        else -> 0
-    }
-
-    return (sensorOrientation - displayDegrees + 360) % 360
 }

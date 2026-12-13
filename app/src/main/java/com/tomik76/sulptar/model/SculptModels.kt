@@ -10,8 +10,8 @@ enum class BrushMode {
 
 data class BrushConfig(
     val mode: BrushMode = BrushMode.PUSH,
-    val radiusMeters: Float = 0.035f,
-    val strength: Float = 0.5f,
+    val radiusMeters: Float = 0.045f,
+    val strength: Float = 0.55f,
     val mirrorX: Boolean = false
 )
 
@@ -62,6 +62,7 @@ data class Hand3DPose(
 
 data class SculptUiState(
     val isClayPlaced: Boolean = false,
+    val isTouchSculptMode: Boolean = false,
     val activeBrush: BrushConfig = BrushConfig(),
     val trackingStatus: String = "Scanning surfaces...",
     val isHandDetected: Boolean = false,
